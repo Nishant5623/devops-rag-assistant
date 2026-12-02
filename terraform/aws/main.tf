@@ -25,7 +25,7 @@ module "eks" {
   version = "20.8.5"
 
   cluster_name    = local.cluster_name
-  cluster_version = "1.30"
+  cluster_version = "1.36"
 
   cluster_endpoint_public_access = true
 
@@ -37,7 +37,7 @@ module "eks" {
       desired_size   = var.node_desired_size
       min_size       = var.node_min_size
       max_size       = var.node_max_size
-      instance_types = ["t3.medium"]
+      instance_types = ["t3.small"]
       capacity_type  = "ON_DEMAND"
     }
   }
@@ -61,6 +61,7 @@ module "vpc" {
   public_subnets  = ["10.0.101.0/24", "10.0.102.0/24", "10.0.103.0/24"]
 
   enable_nat_gateway   = true
+  single_nat_gateway   = true
   enable_vpn_gateway   = false
   enable_dns_hostnames = true
 
@@ -108,56 +109,7 @@ EOF
 }
 
 # --- Kubernetes Provider -------------------------------------------------
-data "aws_eks_cluster" "cluster" {
-  name = module.eks.cluster_name
-}
 
-data "aws_eks_cluster_auth" "cluster" {
-  name = module.eks.cluster_name
-}
-
-provider "helm" {
-  kubernetes {
-    host                   = data.aws_eks_cluster.cluster.endpoint
-    cluster_ca_certificate = base64decode(data.aws_eks_cluster.cluster.certificate_authority[0].data)
-    token                  = data.aws_eks_cluster_auth.cluster.token
-  }
-}
 
 # --- Helm deployment of the app -------------------------------------------
-resource "helm_release" "app" {
-  name             = "devops-rag"
-  namespace        = "devops-rag"
-  create_namespace = true
 
-  chart = "../../helm/devops-rag-assistant"
-
-  set {
-    name  = "image.repository"
-    value = var.image_repository
-  }
-  set {
-    name  = "image.tag"
-    value = var.image_tag
-  }
-  # Pair the required immutable tag with IfNotPresent: a node's cached copy
-  # is always the right bytes, so there is no reason to re-pull on every
-  # restart. (The chart default is also IfNotPresent; this makes it explicit
-  # so a mutable image_tag cannot quietly ship with the wrong pull policy.)
-  set {
-    name  = "image.pullPolicy"
-    value = "IfNotPresent"
-  }
-  set {
-    name  = "config.env"
-    value = var.environment
-  }
-  set {
-    name  = "secrets.adminApiKey"
-    value = var.admin_api_key
-  }
-  set {
-    name  = "ingress.host"
-    value = var.ingress_host
-  }
-}

@@ -13,7 +13,4 @@ output "ecr_repository_url" {
   value       = aws_ecr_repository.app.repository_url
 }
 
-output "helm_release_status" {
-  description = "Status of the Helm release for the app"
-  value       = helm_release.app.status
-}
+
