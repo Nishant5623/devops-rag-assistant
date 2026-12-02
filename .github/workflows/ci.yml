@@ -368,6 +368,10 @@ jobs:
           IMAGE_NAME: ${{ steps.image-name.outputs.name }}
         run: |
           current_id="$(docker inspect --format '{{.Id}}' "${IMAGE_NAME}:${{ github.sha }}")"
+          
+          echo "SCANNED_IMAGE_ID=${SCANNED_IMAGE_ID}"
+          echo "CURRENT_IMAGE_ID=${current_id}"
+          
           if [ -z "${SCANNED_IMAGE_ID:-}" ] || [ "$current_id" != "$SCANNED_IMAGE_ID" ]; then
             echo "::error::Image changed between scan and push (${SCANNED_IMAGE_ID:-none} -> ${current_id})"
             exit 1
