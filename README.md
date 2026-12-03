@@ -17,6 +17,11 @@ answers from them.
 first request after ~15 minutes idle takes 30–60 s to wake (see
 [Known limitations](#-known-limitations)).
 
+**AWS:** the Terraform module was also applied once to a real AWS account
+(EKS, VPC, ECR, ALB ingress), verified, and destroyed — see
+[AWS EKS deployment](#-aws-eks-deployment--applied-once-then-destroyed) for the
+evidence.
+
 ![Chat UI at 1280px](docs/ui-desktop.png)
 
 *Chat UI at 1280px — every answer quotes the note chunks it was retrieved from*
@@ -144,8 +149,8 @@ docker run -p 8000:8000 devops-rag-assistant
   call, no API key, no pretrained-model download. `ANTHROPIC_API_KEY` is an
   optional upgrade, not a dependency.
 - **One image, three runtimes.** The same image runs on Docker, on Kubernetes
-  (validated on a throwaway kind cluster in CI) and on Render;
-  `docker-entrypoint.sh` honours `$PORT` and `$HOST`.
+  (validated on a throwaway kind cluster in CI, and run once on a real AWS EKS
+  cluster) and on Render; `docker-entrypoint.sh` honours `$PORT` and `$HOST`.
 - **One build per pipeline, gate before push.** CI builds the image once, runs
   the Trivy gate on *that* locally-loaded image, and only pushes it if the gate
   passes. The image is saved as an artifact and `docker load`ed — never rebuilt
@@ -154,7 +159,7 @@ docker run -p 8000:8000 devops-rag-assistant
 - **Deploys are pinned to the scanned tag.** CD calls Render with
   `imgURL=…:<pushed-sha>` and then polls `/health` until the live `sha` matches,
   so "deployed" means "the scanned image is answering", not "the hook returned
-  200".
+  200". The AWS run pins the same way, via `TF_VAR_image_tag`.
 - **Probes with three different jobs** (see above): a pod that is still indexing
   is not killed, and a replica that cannot answer is not routed traffic.
 - **Self-sufficient replicas.** The chart mounts an `emptyDir` over the
@@ -196,17 +201,22 @@ These are deliberate, documented trade-offs — not hidden gaps.
   workflow), not ignored silently. MEDIUM and UNKNOWN-severity findings are
   below the gate and do not block a build.
 
-- **Terraform is validated, not applied.** CI runs `terraform fmt` + `validate`
-  (and a real `plan`, but only when AWS credentials are configured; otherwise it
-  prints a notice and skips). No CI job ever runs `terraform apply`, so **no EKS
-  cluster is provisioned**. The module is infrastructure-as-code you *could*
-  apply, not something this repo has deployed.
+- **AWS was a one-off manual apply, not part of CI/CD.** The Terraform module
+  was applied once by hand from a workstation to a real AWS account, verified,
+  and then removed with `terraform destroy` (see
+  [AWS EKS deployment](#-aws-eks-deployment--applied-once-then-destroyed)). No
+  CI job ever runs `terraform apply`: CI runs `terraform fmt` + `validate` (and
+  a real `plan`, but only when AWS credentials are configured; otherwise it
+  prints a notice and skips). **No EKS cluster is running now**, and nothing in
+  the pipeline deploys to AWS.
 
-- **Ingress, HPA and TLS are defined but not exercised.** CI renders them and
-  validates them with `kubeconform`, and applies/installs them into a throwaway
-  kind cluster — but it installs no ingress controller, no TLS certificate and
-  no metrics-server. Nothing serves `rag.example.com` and the HPA never scales;
-  treat both as illustrative.
+- **Ingress, HPA and TLS are only partly exercised.** In CI they are rendered,
+  validated with `kubeconform` and applied to a throwaway kind cluster, which
+  installs no ingress controller, no TLS certificate and no metrics-server. On
+  the one-off AWS run the Ingress was served through an AWS Application Load
+  Balancer, but there was no TLS certificate, no metrics-server and no load
+  test, so the HPA never scaled and TLS is untested. `rag.example.com` is a
+  placeholder host.
 
 - **Answers are extractive by default.** With no `ANTHROPIC_API_KEY` the service
   returns the retrieved note chunks verbatim instead of synthesizing prose.
@@ -268,11 +278,11 @@ The Blueprint sets:
 **Expect a slow first request.** The free instance sleeps after 15 minutes idle,
 and every wake re-ingests. `render.yaml` documents the same behaviour. The
 Dockerfile honours `$PORT`/`$HOST` via `docker-entrypoint.sh`, so the identical
-image works on Docker, on Kubernetes (validated on a kind cluster in CI) and
-Render.
+image works on Docker, on Kubernetes and on Render.
 
 CD deploys here — not to Kubernetes or EKS: on CI success it triggers the Render
 hook pinned to the scanned image's sha and waits for `/health` to report it.
+The AWS deployment below was a separate, manual run.
 
 > Free instances have no uptime guarantee and Render may restart them, so treat
 > the URL as a demo endpoint rather than anything production.
@@ -313,11 +323,12 @@ PodDisruptionBudget — all running as a **non-root** user. CI verifies the
 manifests with `kubectl apply` and the chart with `helm install --wait` against
 a throwaway kind cluster.
 
-> **Defined but not exercised in CI:** the Ingress (host `rag.example.com`, TLS
-> secret `devops-rag-tls`) and the HorizontalPodAutoscaler are rendered,
+> **Not exercised in CI:** the Ingress (host `rag.example.com`, TLS secret
+> `devops-rag-tls`) and the HorizontalPodAutoscaler are rendered,
 > schema-validated by `kubeconform` and applied to the throwaway cluster, but CI
 > installs no ingress controller, no TLS certificate and no metrics-server.
-> Nothing serves that host and the HPA never scales — treat both as
+> Nothing serves that host and the HPA never scales in CI. The one-off AWS run
+> below exercised the Ingress through an ALB; the HPA and TLS remain
 > illustrative.
 
 > **How the index reaches the pod:** the Docker image bakes a prebuilt index in
@@ -331,7 +342,7 @@ a throwaway kind cluster.
 > index is per-replica local state: either keep `replicaCount: 1` or let each pod
 > build its own copy rather than sharing one volume across replicas.
 
-## 🌩 Terraform (AWS EKS) — validated, not applied
+## 🌩 Terraform (AWS EKS)
 
 ```bash
 cd terraform/aws
@@ -343,15 +354,81 @@ terraform plan -out=tfplan
 terraform apply tfplan
 ```
 
+On Windows PowerShell, set the variables with
+`$env:TF_VAR_admin_api_key = "<your-key>"` and
+`$env:TF_VAR_image_tag = "<ci-pushed-commit-sha>"` instead of `export`.
+
 The module describes an EKS cluster, a VPC, an ECR repository (with a lifecycle
-policy + image scanning) and a `helm_release` that would deploy the app. It
+policy + image scanning) and a `helm_release` that deploys the app. It
 deliberately leaves `image_tag` with no default, so a plan fails until you
 pass `TF_VAR_image_tag` — `:latest` is mutable and would re-introduce the
 stale-image problem described above. **CI does not apply any of this:** the
-`infra` job runs `terraform fmt` and
-`terraform validate` (plus a real `plan` only when AWS credentials are present).
-Treat the module as an example you could apply in your own account — nothing
-here has been provisioned.
+`infra` job runs `terraform fmt` and `terraform validate` (plus a real `plan`
+only when AWS credentials are present). The module was applied once by hand, as
+documented below, and then destroyed.
+
+## ☁️ AWS EKS deployment — applied once, then destroyed
+
+The Terraform module above was applied to a real AWS account in December 2026,
+checked end to end, and then removed with `terraform destroy` to avoid ongoing
+cost. This was a manual run from a workstation, not a CI/CD stage. The
+screenshots below are the evidence.
+
+### 1. Provisioning
+
+`terraform apply` outputs, and the resources Terraform created:
+
+![Terraform outputs](docs/terraform-outputs.png)
+
+*Terraform outputs after apply*
+
+![Full Terraform state list](docs/terraform-state-full.png)
+
+*Full `terraform state list`*
+
+![AWS resources in Terraform state](docs/terraform-aws-resources.png)
+
+*State list filtered to AWS resources (EKS, VPC, ECR, IAM, ...)*
+
+### 2. EKS cluster
+
+![EKS cluster active](docs/aws-eks-cluster.png)
+
+*EKS cluster in the **Active** state in the AWS console*
+
+### 3. Workloads and health checks
+
+![Kubernetes nodes, pods and service](docs/kubernetes-pods.png)
+
+*Worker nodes, application pods and the Service*
+
+![Health and readiness checks](docs/health-checks.png)
+
+*`/api/v1/health` and `/api/v1/ready` responding from the running pods*
+
+### 4. Ingress through an AWS Application Load Balancer
+
+![ALB ingress details](docs/alb-ingress.png)
+
+*Ingress backed by an ALB*
+
+### 5. Image provenance
+
+The image that ran on AWS is the one CI built, scanned and pushed:
+
+![GitHub Actions workflow history](docs/github-actions.png)
+
+*CI workflow history on `main`*
+
+![GHCR image and commit SHA](docs/ghcr-image.png)
+
+*GHCR image tagged with the commit SHA that was deployed*
+
+### 6. Teardown
+
+![AWS resources after terraform destroy](docs/terraform-aws-resources.png)
+
+*Terraform AWS resources after `terraform destroy`*
 
 ## ⚙️ Configuration (all optional)
 
@@ -385,7 +462,8 @@ Set via environment variables or a `.env` file (see `.env.example`):
 **ChromaDB** (vector DB) ·
 **scikit-learn** (TF-IDF) · **slowapi** (rate limiting) · **Prometheus** ·
 **Grafana** · **OpenTelemetry** · **Docker** · **GitHub Actions** ·
-**Kubernetes** · **Helm** · **Terraform** · **locust**
+**Kubernetes** · **Helm** · **Terraform** · **AWS (EKS, VPC, ECR, ALB)** ·
+**locust**
 
 ## 📂 Project layout
 
@@ -404,8 +482,9 @@ static/              # chat frontend (HTML/CSS/JS)
 tests/               # pytest suite
 k8s/                 # raw Kubernetes manifests (Kustomize)
 helm/                # Helm chart
-terraform/           # AWS EKS Terraform module (validated, not applied in CI)
+terraform/           # AWS EKS Terraform module (validated in CI; applied once by hand)
 docker/              # Prometheus/Grafana configs + dashboards
+docs/                # README images (docs/ holds the AWS deployment evidence)
 loadtest/            # Locust script
 evaluation/          # RAG retrieval-quality harness
 ```
