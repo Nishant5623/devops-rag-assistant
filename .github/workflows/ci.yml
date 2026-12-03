@@ -374,13 +374,13 @@ jobs:
           fi
 
           if ! push_output="$(docker push "${IMAGE_NAME}:${{ github.sha }}" 2>&1)"; then
-            printf '%s\\n' "$push_output"
+            printf '%s\n' "$push_output"
             exit 1
           fi
 
-          printf '%s\\n' "$push_output"
+          printf '%s\n' "$push_output"
 
-          pushed_digest="$(printf '%s\\n' "$push_output" | sed -nE 's/.*digest: (sha256:[0-9a-f]{64}).*/\\1/p' | tail -n1)"
+          pushed_digest="$(printf '%s\n' "$push_output" | grep -oE 'sha256:[0-9a-f]{64}' | tail -n1)"
 
           if [ -z "$pushed_digest" ]; then
             echo "::error::Could not determine pushed manifest digest"
