@@ -256,7 +256,7 @@ jobs:
             sleep 2
           done
           echo "helm-ready: $(curl -fsS http://127.0.0.1:18081/api/v1/ready)"
-          helm status rag -n devops-rag-helm | head -6
+          helm status rag -n devops-rag-helm | sed -n '1,6p'
 
   docker:
     name: Build & scan image (push on main)
